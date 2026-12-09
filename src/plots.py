@@ -252,30 +252,39 @@ def plot_tradeoff_ndcg_vs_mia(
     ys = [p[1] for p in points.values()]
     x_min, x_max = min(xs), max(xs)
     y_min, y_max = min(ys), max(ys)
-    x_pad = max(0.035, (x_max - x_min) * 0.22)
-    y_pad = max(0.015, (y_max - y_min) * 0.25)
+    x_pad = max(0.045, (x_max - x_min) * 0.14)
+    y_pad = max(0.022, (y_max - y_min) * 0.22)
 
-    ax.set_xlim(x_min - x_pad * 0.6, x_max + x_pad)
-    ax.set_ylim(max(0.0, y_min - y_pad), y_max + y_pad)
+    ax.set_xlim(x_min - x_pad * 0.75, x_max + x_pad * 0.9)
+    ax.set_ylim(max(0.0, y_min - y_pad * 1.15), y_max + y_pad * 1.05)
 
     ax.text(
-        0.5 + 0.003,
-        ax.get_ylim()[0] + (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.04,
-        "Poziom losowy\n(MIA AUC = 0,50)",
-        fontsize=8.5,
+        0.5 + 0.005,
+        ax.get_ylim()[1] - (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.36,
+        "Poziom losowy\n(AUC = 0,50)",
+        fontsize=8.3,
         color=COLOR_SLATE,
-        va="bottom",
+        va="top",
         ha="left",
     )
 
-    offsets = _compute_smart_offsets(
+    # Clean, non-overlapping deterministic annotation offsets (dx, dy in pts)
+    preferred_offsets: Dict[str, Tuple[float, float]] = {
+        "baseline": (-8, -22),
+        "minimization": (10, -16),
+        "dp_eps_8": (16, -24),
+        "dp_eps_3": (24, -4),
+        "dp_eps_1": (10, -34),
+        "hybrid_min_dp3": (10, 18),
+    }
+    fallback_offsets = _compute_smart_offsets(
         points=points,
         x_span=ax.get_xlim()[1] - ax.get_xlim()[0],
         y_span=ax.get_ylim()[1] - ax.get_ylim()[0],
     )
     for name, (px, py) in points.items():
         style = VARIANT_STYLES[name]
-        dx, dy = offsets[name]
+        dx, dy = preferred_offsets.get(name, fallback_offsets[name])
         ha = "left" if dx >= 0 else "right"
         va = "bottom" if dy >= 0 else "top"
         ax.annotate(
@@ -287,11 +296,17 @@ def plot_tradeoff_ndcg_vs_mia(
             color=COLOR_CHARCOAL,
             ha=ha,
             va=va,
+            bbox={
+                "boxstyle": "round,pad=0.18",
+                "facecolor": "white",
+                "edgecolor": "none",
+                "alpha": 0.85,
+            },
             arrowprops={
                 "arrowstyle": "-",
                 "color": COLOR_SLATE,
-                "lw": 0.6,
-                "alpha": 0.65,
+                "lw": 0.65,
+                "alpha": 0.75,
             },
         )
 
