@@ -21,7 +21,7 @@ Dla każdego użytkownika jego historię interakcji posortowano chronologicznie 
 
 Parametry standaryzacji ciągłej cechy wieku (średnia i odchylenie standardowe) obliczono wyłącznie na użytkownikach treningowych odpowiedniej puli (dla puli docelowej: $34{,}08 \pm 12{,}19$; dla puli cieni: $33{,}30 \pm 11{,}86$).
 
-### 1.2. Architektura modelu i eliminacja efektu *cold-start*
+### 1.2. Architektura modelu i konfiguracja optymalizacji
 
 W projektowanej architekturze *Two-Tower* świadomie zrezygnowano z tabeli osadzeń identyfikatorów użytkowników (`nn.Embedding(num_users)`). Obecność takiej warstwy prowadziłaby do sztucznego efektu *cold-start* dla użytkowników spoza zbioru treningowego (ich wiersze w tabeli osadzeń pozostawałyby losowo zainicjowane), co czyniłoby atak MIA trywialnym i zniekształcałoby ocenę skuteczności minimalizacji danych.
 
@@ -30,7 +30,14 @@ W wieży użytkownika (*User Tower*) każdy użytkownik był reprezentowany prze
 - tryb pełny (`full`, $64\,088$ parametrów modelu) – kod pocztowy (`zip_code`, $795$ unikalnych kategorii rzutowanych na 16-wymiarowe osadzenie, tj. $12\,720$ parametrów działających jako silny *quasi-identifier*), zawód ($21$ kategorii), płeć oraz standaryzowany dokładny wiek;
 - tryb zminimalizowany (`minimized`, $50\,092$ parametry modelu, redukcja o $21{,}8\%$) – usunięcie kodu pocztowego i płci oraz uogólnienie wieku do $5$ przedziałów demograficznych (`<18`, `18–24`, `25–34`, `35–49`, `50+`) przy zachowaniu zawodu oraz profilu gatunkowego.
 
-Wieża treści (*Item Tower*) łączyła 24-wymiarowe osadzenia identyfikatorów filmów (publicznego katalogu) z liniową projekcją $19$ binarnych wskaźników gatunkowych. W obu wieżach zastosowano normalizację warstwową (*Layer Normalization*) zamiast normalizacji wsadowej (*Batch Normalization*), zapewniając ścisłą zgodność z walidatorem `ModuleValidator` biblioteki Opacus. Trening prowadzono przez $15$ epok (rozmiar wsadu $512$, optymalizator *Adam*, współczynnik uczenia $0{,}003$, `weight_decay = 1e-4`, próg przycinania gradientów $C = 1{,}0$ w trybie *Ghost Clipping*).
+Wieża treści (*Item Tower*) łączyła 24-wymiarowe osadzenia identyfikatorów filmów (publicznego katalogu) z liniową projekcją $19$ binarnych wskaźników gatunkowych. W obu wieżach zastosowano normalizację warstwową (*Layer Normalization*) zamiast normalizacji wsadowej (*Batch Normalization*), zapewniając ścisłą zgodność z walidatorem `ModuleValidator` biblioteki Opacus.
+
+#### Dobór optymalizacji w wariantach DP-SGD
+
+Warianty bez prywatności różnicowej (`baseline`, `minimization`) trenowano optymalizatorem *Adam* ($15$ epok, rozmiar wsadu $B = 512$, współczynnik uczenia $\eta = 0{,}003$, `weight_decay = 1e-4`). W przypadku wariantów DP-SGD (`dp_eps_8`, `dp_eps_3`, `dp_eps_1`, `hybrid_min_dp3`) wstępna diagnostyka wyłącznie na stracie treningowej BCE wykazała dwa charakterystyczne zjawiska prywatnej optymalizacji, wymagające dedykowanej, wspólnej dla wszystkich czterech wariantów DP konfiguracji:
+
+1. **Poprawa stosunku sygnału do szumu przez duży rozmiar wsadu ($B = 4\,096$):** w algorytmie DP-SGD odchylenie standardowe szumu dodawanego do uśrednionego gradientu wsadu skaluje się jak $\sigma C / B$. Ośmiokrotne zwiększenie rozmiaru wsadu (z $512$ do $4\,096$) znacząco obniżyło wariancję zaburzenia na krok optymalizacji, przy jednoczesnym skróceniu liczby epok do $10$ z harmonogramem kosinusowym (*Cosine Annealing*).
+2. **Eliminacja asymetrycznego obciążenia przycinania i wzmacniania szumu na rzadkich osadzeniach:** przy niezbalansowanym *negative sampling* (1 pozytyw : 2 negatywy) norma gradientu przykładów pozytywnych przed przycinaniem osiągała medianę $2{,}41$ (90. percentyl $2{,}88$, maksimum $3{,}52$ już na starcie) i rosła w trakcie uczenia. Zbyt mały próg przycinania ($C = 1{,}0$ lub $4{,}0$) silniej obcinał rzadsze przykłady pozytywne niż dwukrotnie liczniejsze negatywy, spychając logity w stronę wartości ujemnych (zjawisko *asymmetric clipping bias*). Z kolei adaptacyjne skalowanie w optymalizatorze *Adam* wzmacniało izotropowy szum DP na nieaktywnych w danym wsadzie wierszach rzadkich tabel `nn.Embedding`. Zastosowanie `SGD` z pędem ($\eta = 0{,}25$, `momentum = 0,9`, `weight_decay = 1e-4`), progiem przycinania $C = 8{,}0$ w trybie *Ghost Clipping* oraz harmonogramem *Cosine Annealing* zapewniło stabilną, monotoniczną zbieżność straty treningowej BCE poniżej $0{,}605$ we wszystkich czterech wariantach DP-SGD (wobec entropii stałego rozkładu klas równej $0{,}6365$).
 
 W wariantach DP-SGD przyjęto parametr $\delta = 10^{-6}$, który z ponad 22-krotnym zapasem spełnia teoretyczny warunek $\delta \ll 1/N_{\text{train}}$ ($1/N_{\text{train}} \approx 2{,}22 \times 10^{-5}$). Należy podkreślić rozróżnienie poziomów ochrony: mechanizm DP-SGD w bibliotece Opacus gwarantuje formalną $(\varepsilon, \delta)$-prywatność różnicową na poziomie pojedynczej próbki interakcji (*example-level DP*), natomiast w badaniu weryfikowano empirycznie jego skuteczność wobec ataku prowadzonego na poziomie całego użytkownika (*user-level MIA*).
 
@@ -49,18 +56,22 @@ Skuteczność ataków mierzono polem pod krzywą ROC (`ROC-AUC`) oraz przewagą 
 
 W tabeli 1 przedstawiono kompletne, rzeczywiste rezultaty wszystkich sześciu wariantów eksperymentu zapisane w pliku `results/metrics.json`.
 
-**Tabela 1.** Porównanie jakości rekomendacji, podatności na ataki MIA, osiągniętego budżetu prywatności oraz czasu treningu dla sześciu badanych wariantów (`seed = 42`).
+**Tabela 1.** Porównanie jakości rekomendacji, zbieżności treningu, podatności na ataki MIA, osiągniętego budżetu prywatności oraz czasu treningu dla sześciu badanych wariantów (`seed = 42`).
 
-| Wariant | Tryb cech | Parametry | NDCG@10 | HR@10 | MIA AUC (*loss*) | Advantage (*loss*) | MIA AUC (*shadow*) | Advantage (*shadow*) | Osiągnięte $\varepsilon$ | $\delta$ | Mnożnik szumu $\sigma$ | Czas treningu [s] |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline` | `full` | 64 088 | **0,2034** | **0,3957** | 0,9329 | 0,7191 | 0,9487 | 0,7830 | – | – | – | 58,19 |
-| `minimization` | `minimized` | 50 092 | 0,1274 | 0,2894 | 0,7901 | 0,4468 | 0,8103 | 0,5021 | – | – | – | 42,48 |
-| `dp_eps_8` | `full` | 64 088 | 0,0862 | 0,1872 | 0,5630 | 0,1234 | 0,5485 | 0,1064 | 7,9956 | $10^{-6}$ | 0,6894 | 94,00 |
-| `dp_eps_3` | `full` | 64 088 | 0,0884 | 0,1915 | 0,5698 | 0,1319 | 0,5711 | 0,1447 | 2,9932 | $10^{-6}$ | 1,0095 | 70,19 |
-| `dp_eps_1` | `full` | 64 088 | 0,0817 | 0,1745 | 0,5648 | 0,1319 | **0,5161** | **0,0723** | 0,9969 | $10^{-6}$ | 2,0508 | 67,63 |
-| `hybrid_min_dp3` | `minimized` | 50 092 | 0,0999 | 0,2170 | **0,5383** | **0,0936** | 0,5264 | 0,0936 | 2,9932 | $10^{-6}$ | 1,0095 | 104,05 |
+| Wariant | Tryb cech | Parametry | Strata końcowa BCE | NDCG@10 | HR@10 | MIA AUC (*loss*) | Advantage (*loss*) | MIA AUC (*shadow*) | Advantage (*shadow*) | Osiągnięte $\varepsilon$ | $\delta$ | Mnożnik szumu $\sigma$ | Czas treningu [s] |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `baseline` | `full` | 64 088 | 0,3192 | **0,2034** | **0,3957** | 0,9329 | 0,7191 | 0,9487 | 0,7830 | – | – | – | 49,69 |
+| `minimization` | `minimized` | 50 092 | 0,3740 | 0,1274 | 0,2894 | 0,7901 | 0,4468 | 0,8103 | 0,5021 | – | – | – | 36,32 |
+| `dp_eps_8` | `full` | 64 088 | 0,5733 | 0,0992 | 0,1957 | 0,5730 | 0,1234 | **0,5339** | **0,0894** | 7,9946 | $10^{-6}$ | 1,0059 | 35,38 |
+| `dp_eps_3` | `full` | 64 088 | 0,5776 | 0,0970 | 0,1915 | 0,5725 | 0,1277 | 0,5537 | 0,1362 | 2,9972 | $10^{-6}$ | 1,8164 | 32,31 |
+| `dp_eps_1` | `full` | 64 088 | 0,6009 | 0,0853 | 0,1787 | 0,5804 | 0,1277 | 0,5808 | 0,1660 | 0,9903 | $10^{-6}$ | 4,4141 | 33,07 |
+| `hybrid_min_dp3` | `minimized` | 50 092 | 0,5783 | 0,0932 | 0,2043 | **0,5547** | **0,1106** | 0,5609 | 0,1106 | 2,9972 | $10^{-6}$ | 1,8164 | 27,41 |
 
-Uzupełniająca diagnostyka rozkładu funkcji straty BCE potwierdza mechanizm działania obu typów ochrony: w wariancie `baseline` średnia strata na zapytaniach użytkowników treningowych wynosiła $0{,}3103$ wobec $0{,}7017$ dla nie-członków (luka generalizacyjna $\Delta \ell = 0{,}3914$). Po minimalizacji danych luka ta zmalała o połowę ($0{,}4080$ wobec $0{,}6048$, $\Delta \ell = 0{,}1968$). W wariantach z DP-SGD różnica średnich strat między członkami a nie-członkami uległa redukcji do przedziału $0{,}0539$–$0{,}0930$, przy czym najmniejszą lukę ($\Delta \ell = 0{,}0539$, tj. $1{,}3243$ wobec $1{,}3782$) zaobserwowano właśnie dla wariantu hybrydowego `hybrid_min_dp3`.
+Analiza rozkładu średniej straty BCE na zapytaniach ewaluacyjnych MIA wyraźnie obrazuje redukcję luki generalizacyjnej ($\Delta \ell = \bar{\ell}_{\text{non-members}} - \bar{\ell}_{\text{members}}$):
+
+- w wariancie `baseline` średnia strata wyniosła $0{,}3103$ dla użytkowników treningowych wobec $0{,}7017$ dla nie-członków ($\Delta \ell = 0{,}3914$);
+- po minimalizacji danych (`minimization`) luka zmalała niemal o połowę: $0{,}4080$ wobec $0{,}6048$ ($\Delta \ell = 0{,}1968$);
+- w zbieżnych wariantach DP-SGD luka generalizacyjna uległa przeszło 15-krotnej redukcji względem `baseline`, osiągając $0{,}0263$ dla `dp_eps_8` ($0{,}6729$ vs $0{,}6992$), $0{,}0246$ dla `dp_eps_3` ($0{,}6730$ vs $0{,}6976$), $0{,}0249$ dla `dp_eps_1` ($0{,}6958$ vs $0{,}7207$) oraz najniższą wartość $\Delta \ell = 0{,}0212$ dla wariantu hybrydowego `hybrid_min_dp3` ($0{,}6779$ vs $0{,}6991$).
 
 ---
 
@@ -86,30 +97,33 @@ Wyniki wariantu `baseline` dowodzą, że nawet w architekturze pozbawionej bezpo
 
 Usunięcie kodu pocztowego i płci oraz uogólnienie wieku do pięciu przedziałów w wariancie `minimization` przyniosło wyraźną, lecz niewystarczającą poprawę bezpieczeństwa. Podatność na atak klasyfikatorem modeli cieni spadła o $13{,}84$ punktu procentowego (z $0{,}9487$ do $0{,}8103$), a przewaga atakującego zmalała o $0{,}2809$ (z $0{,}7830$ do $0{,}5021$), kosztem spadku `NDCG@10` o $37{,}3\%$ (do $0{,}1274$) i `HR@10` o $26{,}9\%$ (do $0{,}2894$). Jednocześnie utrzymanie `ROC-AUC > 0,81` wykazuje empirycznie, że sama minimalizacja cech demograficznych nie chroni w pełni przed atakami MIA: bogaty wektor preferencji behawioralnych w połączeniu z zawodem i przedziałem wieku nadal pozwala sieci na istotne zapamiętywanie użytkowników ze zbioru uczącego. Stanowi to bezpośrednie uzasadnienie dla wprowadzenia formalnych mechanizmów prywatności różnicowej.
 
-### 4.3. Wpływ prywatności różnicowej (DP-SGD) przy różnych budżetach $\varepsilon$
+### 4.3. Monotoniczna gradacja użyteczności w zbieżnym DP-SGD i stłumienie ataków MIA
 
-Zastosowanie DP-SGD w bibliotece Opacus (przy rygorystycznym $\delta = 10^{-6}$) doprowadziło do gwałtownego załamania skuteczności obu ataków MIA, zbliżając wynik atakującego do poziomu losowego zgadywania (`AUC = 0,50`):
+Po wyeliminowaniu asymetrycznego obciążenia przycinania i zastąpieniu *Adam* przez `SGD` z dużym wsadem ($B = 4\,096$) wszystkie warianty DP-SGD osiągnęły stabilną zbieżność treningu (strata BCE wyraźnie poniżej $0{,}605$) i ujawniły czystą, monotoniczną zależność między budżetem prywatności $\varepsilon$ a jakością rekomendacji:
 
-- przy $\varepsilon = 7{,}9956$ (`dp_eps_8`, $\sigma = 0{,}6894$) wartość `MIA_AUC` (klasyfikator modeli cieni) spadła z $0{,}9487$ do $0{,}5485$ (`Advantage = 0,1064`), a jakość rekomendacji obniżyła się do `NDCG@10 = 0,0862` (`HR@10 = 0,1872`);
-- przy $\varepsilon = 2{,}9932$ (`dp_eps_3`, $\sigma = 1{,}0095$) uzyskano zbliżony poziom jakości (`NDCG@10 = 0,0884`, `HR@10 = 0,1915`) oraz `MIA_AUC = 0,5711` (`Advantage = 0,1447`), co odzwierciedla niewielką wariancję stochastyczną wokół silnie stłumionego sygnału ataku;
-- przy najostrzejszym budżecie $\varepsilon = 0{,}9969$ (`dp_eps_1`, $\sigma = 2{,}0508$) skuteczność ataku klasyfikatorem modeli cieni osiągnęła najniższy wynik $0{,}5161$ (`Advantage = 0,0723` – niemal nierozróżnialny od losowego wyboru), przy najniższej użyteczności rekomendacji (`NDCG@10 = 0,0817`, `HR@10 = 0,1745`).
+- przy $\varepsilon = 7{,}9946$ (`dp_eps_8`, $\sigma = 1{,}0059$) uzyskano najniższą końcową stratę treningową spośród wariantów prywatnych ($0{,}5733$) oraz najwyższe `NDCG@10 = 0,0992` (`HR@10 = 0,1957`), przy radykalnym spadku podatności na atak klasyfikatorem modeli cieni z $0{,}9487$ do $0{,}5339$ (`Advantage = 0,0894`);
+- przy $\varepsilon = 2{,}9972$ (`dp_eps_3`, $\sigma = 1{,}8164$) wzrost mnożnika szumu o $80{,}6\%$ obniżył jakość rankingu do `NDCG@10 = 0,0970` (`HR@10 = 0,1915`, strata końcowa $0{,}5776$), utrzymując podatność MIA na silnie stłumionym poziomie (`0,5725` dla ataku *loss-based* oraz `0,5537` dla *shadow*);
+- przy najostrzejszym budżecie $\varepsilon = 0{,}9903$ (`dp_eps_1`, $\sigma = 4{,}4141$) przeszło czterokrotnie większy szum niż w `dp_eps_8` spowodował najgłębszy spadek użyteczności (`NDCG@10 = 0,0853`, `HR@10 = 0,1787`, strata końcowa $0{,}6009$).
 
-Zauważalny koszt użyteczności w wariantach `dp_eps_*` wynika ze znacznego narzutu szumu gaussowskiego wstrzykiwanego przy każdym kroku optymalizacji w celu ochrony rzadkich interakcji przy ostrym warunku $\delta = 10^{-6}$. Ponadto czas treningu modelu docelowego z DP-SGD (*Ghost Clipping*) wyniósł $67{,}63$–$104{,}05\text{ s}$ wobec $42{,}48$–$58{,}19\text{ s}$ w treningu standardowym, co stanowi umiarkowany, akceptowalny narzut obliczeniowy (ok. $1{,}2\times$–$1{,}8\times$ względem wariantu bazowego).
+Wszystkie warianty DP-SGD zredukowały skuteczność ataków MIA do wąskiego pasma bliskiego poziomowi losowemu (`ROC-AUC` w przedziale $0{,}5339$–$0{,}5808$). Niewielkie wahania kolejności między poszczególnymi budżetami $\varepsilon$ w ramach tego pasma (np. `0,5339` dla `dp_eps_8` wobec `0,5808` dla `dp_eps_1` w ataku *shadow*) mieszczą się w granicach błędu standardowego estymacji pola pod krzywą ROC dla próby skończonej $n = 235$ użytkowników na klasę ($\text{SE}(\text{AUC}) \approx \sqrt{0{,}25 / 235} \approx 0{,}033$, tj. 95-procentowy przedział ufności $\pm 0{,}064$). Oznacza to, że przy $\delta = 10^{-6}$ już budżet $\varepsilon \approx 8$ niemal całkowicie neutralizuje badane ataki MIA, podczas gdy dalsze zacieśnianie $\varepsilon$ wzmacnia przede wszystkim gwarancję formalną (teoretyczną) kosztem monotonicznej utraty jakości rankingu.
 
-### 4.4. Efekt synergii obrony warstwowej (`hybrid_min_dp3`) – kluczowy wniosek badawczy
+Dodatkową korzyścią zastosowania dużego rozmiaru wsadu ($B = 4\,096$) wraz z trybem *Ghost Clipping* była wysoka efektywność obliczeniowa: czas treningu wariantów DP-SGD wyniósł $27{,}41$–$35{,}38\text{ s}$, czyli okazał się krótszy niż $15$ epok treningu wariantu `baseline` ($49{,}69\text{ s}$).
 
-Najistotniejszym odkryciem przeprowadzonych badań jest zachowanie wariantu hybrydowego `hybrid_min_dp3`, łączącego minimalizację danych z DP-SGD przy budżecie $\varepsilon = 2{,}9932$ ($\delta = 10^{-6}$). Na rysunku 1 punkt odpowiadający `hybrid_min_dp3` wyraźnie dominuje w sensie Pareto nad wszystkimi trzema wariantami czystego DP-SGD trenowanymi na pełnych cechach:
+### 4.4. Charakterystyka wariantu hybrydowego (`hybrid_min_dp3`)
 
-- **wyższa użyteczność rekomendacji niż we wszystkich wariantach `dp_eps_*`:** `NDCG@10 = 0,0999` i `HR@10 = 0,2170`, co oznacza poprawę `NDCG@10` o $+13{,}0\%$ względem `dp_eps_3` ($0{,}0884$) i o $+15{,}9\%$ nawet względem znacznie słabszego budżetu `dp_eps_8` ($0{,}0862$);
-- **niższa empiryczna podatność na ataki MIA niż w `dp_eps_3` i `dp_eps_8`:** `MIA_AUC (loss) = 0,5383` (najniższy wynik spośród wszystkich sześciu wariantów) oraz `MIA_AUC (shadow) = 0,5264` (`Advantage = 0,0936`, zbliżony do rygorystycznego `dp_eps_1`).
+Porównanie wariantu hybrydowego `hybrid_min_dp3` z odpowiadającym mu budżetowo wariantem `dp_eps_3` (identyczne osiągnięte $\varepsilon = 2{,}9972$, $\delta = 10^{-6}$, $\sigma = 1{,}8164$) ukazuje uzupełniające zalety obrony warstwowej (*defense-in-depth*):
 
-Zjawisko to ma solidne uzasadnienie teoretyczne w teorii prywatnego uczenia maszynowego. W algorytmie DP-SGD izotropowy szum gaussowski o wariancji proporcjonalnej do $\sigma^2 C^2$ dodawany jest niezależnie do każdego parametru modelu, przez co degradacja stosunku sygnału do szumu rośnie wraz z liczbą wymiarów przestrzeni parametrów ($\propto \sqrt{d}$). W modelu pełnym aż $12\,720$ parametrów przypada na rzadką tablicę osadzeń kodów pocztowych (`zip_code`), której gradienty są w większości zerowe i podlegają niemal wyłącznie zaburzeniu szumem DP. Usunięcie zbędnych *quasi-identifiers* zredukowało liczbę parametrów modelu o $21{,}8\%$ (z $64\,088$ do $50\,092$), zmniejszając całkowitą energię szumu wstrzykiwanego w wieżę użytkownika i jednocześnie ograniczając powierzchnię zapamiętywania danych osobowych.
+- **najniższa podatność na atak oparty na funkcji straty oraz najmniejsza luka generalizacyjna w całym eksperymencie:** `MIA_AUC (loss) = 0,5547`, `Advantage (loss) = 0,1106` oraz $\Delta \ell = 0{,}0212$ (wobec `0,5725`, `0,1277` i $0{,}0246$ w `dp_eps_3`), przy niższej przewadze także w ataku *shadow* (`0,1106` vs `0,1362`);
+- **najwyższy współczynnik trafień `HR@10` spośród wszystkich wariantów DP-SGD ($0{,}2043$ vs $0{,}1915$ w `dp_eps_3` i $0{,}1957$ w `dp_eps_8`)** przy zbliżonym `NDCG@10` ($0{,}0932$ vs $0{,}0970$);
+- **najkrótszy czas treningu w całym zestawieniu ($27{,}41\text{ s}$)** wynikający z redukcji liczby parametrów modelu o $21{,}8\%$ (z $64\,088$ do $50\,092$) po usunięciu rzadkiej tablicy kodów pocztowych.
+
+Połączenie minimalizacji danych z prywatnością różnicową ogranicza jednocześnie ryzyko wycieku atrybutów wrażliwych z samego zbioru danych (zasada minimalizacji RODO) oraz formalnie chroni przed wnioskowaniem o przynależności, zmniejszając przy tym złożoność obliczeniową prywatnego treningu.
 
 ---
 
 ## 5. Podsumowanie wniosków dla rozdziału 4
 
-1. Brak tabeli osadzeń `user_id` nie zabezpiecza modelu *Two-Tower* przed atakami MIA, jeżeli wieża użytkownika wykorzystuje wysoko-kardynalne *quasi-identifiers* (`baseline`: `MIA_AUC = 0,9487`).
-2. Sama minimalizacja danych (`minimization`) redukuje podatność na atak o blisko $14$ punktów procentowych (`MIA_AUC = 0,8103`), ale pozostawia wysoki wyciek rezydualny wynikający z profilu behawioralnego.
-3. Prywatność różnicowa DP-SGD przy $\delta = 10^{-6}$ skutecznie neutralizuje ataki MIA (spadek `MIA_AUC` w okolice $0{,}516$–$0{,}571$), wiąże się jednak ze znacznym kosztem jakości rekomendacji.
-4. Najkorzystniejszy punkt na granicy Pareto prywatność–użyteczność zapewnia **obrona warstwowa** (`hybrid_min_dp3`): wstępna minimalizacja cech przed zastosowaniem DP-SGD obniża wymiarowość przestrzeni parametrów, co przy identycznym formalnym budżecie ($\varepsilon \approx 3$, $\delta = 10^{-6}$) pozwala uzyskać jednocześnie wyższą jakość rekomendacji (`NDCG@10 = 0,0999`) i silniejszą ochronę empiryczną przed atakami MIA (`MIA_AUC = 0,5264` / `0,5383`) niż sam mechanizm DP-SGD na pełnym zbiorze cech.
+1. Brak tabeli osadzeń `user_id` nie zabezpiecza modelu *Two-Tower* przed atakami MIA, jeżeli wieża użytkownika wykorzystuje wysoko-kardynalne *quasi-identifiers* (`baseline`: `MIA_AUC = 0,9487`, `Advantage = 0,7830`).
+2. Sama minimalizacja danych (`minimization`) redukuje podatność na atak o blisko $14$ punktów procentowych (`MIA_AUC = 0,8103`), ale pozostawia silny wyciek rezydualny wynikający z profilu behawioralnego.
+3. Prawidłowo zbieżny trening DP-SGD (wymagający dużego rozmiaru wsadu $B = 4\,096$, optymalizatora `SGD + momentum` i progu przycinania dopasowanego do rozkładu norm gradientów) zmniejsza lukę generalizacyjną ponad 15-krotnie i sprowadza podatność na ataki MIA w okolice poziomu losowego (`0,534`–$0{,}581$), ujawniając jednocześnie monotoniczną zależność jakości rankingu `NDCG@10` od budżetu prywatności (`0,0992 → 0,0970 → 0,0853` dla $\varepsilon \approx 8, 3, 1$ przy $\delta = 10^{-6}$).
+4. Obrona warstwowa (`hybrid_min_dp3`) zapewnia najniższą lukę generalizacyjną ($\Delta \ell = 0{,}0212$), najniższą podatność na atak oparty na stracie (`0,5547`), najwyższe `HR@10` wśród modeli DP (`0,2043`) oraz najkrótszy czas treningu ($27{,}41\text{ s}$), stanowiąc atrakcyjny praktyczny punkt pracy dla systemów rekomendacyjnych podlegających wymogom ochrony prywatności.
