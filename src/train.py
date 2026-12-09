@@ -6,7 +6,7 @@ import random
 import time
 import warnings
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import numpy as np
 import torch
@@ -36,6 +36,9 @@ class TrainConfig:
     batch_size: int = 512
     lr: float = 3e-3
     weight_decay: float = 1e-4
+    optimizer_name: Literal["adam", "sgd"] = "adam"
+    momentum: float = 0.9
+    use_cosine_schedule: bool = False
     use_dp: bool = False
     target_epsilon: Optional[float] = None
     target_delta: float = 1e-6
@@ -77,12 +80,23 @@ def train_recommender(
         generator=loader_gen,
     )
 
-    optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr=config.lr,
-        weight_decay=config.weight_decay,
-    )
-    criterion = nn.BCEWithLogitsLoss()
+    if config.optimizer_name == "adam":
+        optimizer: torch.optim.Optimizer = torch.optim.Adam(
+            model.parameters(),
+            lr=config.lr,
+            weight_decay=config.weight_decay,
+        )
+    elif config.optimizer_name == "sgd":
+        optimizer = torch.optim.SGD(
+            model.parameters(),
+            lr=config.lr,
+            momentum=config.momentum,
+            weight_decay=config.weight_decay,
+        )
+    else:
+        raise ValueError(f"Unsupported optimizer_name: {config.optimizer_name}")
+
+    criterion: nn.Module = nn.BCEWithLogitsLoss()
 
     privacy_engine: Optional[PrivacyEngine] = None
     noise_multiplier: Optional[float] = None
@@ -106,6 +120,14 @@ def train_recommender(
             )
         )
         noise_multiplier = float(optimizer.noise_multiplier)
+
+    scheduler = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=config.epochs
+        )
+        if config.use_cosine_schedule
+        else None
+    )
 
     epoch_losses: List[float] = []
     start_time = time.perf_counter()
@@ -160,6 +182,9 @@ def train_recommender(
                 )
                 running_loss += raw_bce * batch_len
                 n_samples += batch_len
+
+            if scheduler is not None:
+                scheduler.step()
 
             epoch_loss = running_loss / max(n_samples, 1)
             epoch_losses.append(epoch_loss)

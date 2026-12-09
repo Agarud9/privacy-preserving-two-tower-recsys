@@ -87,16 +87,27 @@ def run_single_experiment(
     batch_size: int,
     lr: float,
     weight_decay: float,
+    dp_epochs: int,
+    dp_batch_size: int,
+    dp_lr: float,
+    dp_momentum: float,
     target_delta: float,
     max_grad_norm: float,
     seed: int,
     device: str,
 ) -> Dict[str, Any]:
     """Train target + shadow models and evaluate ranking and MIA metrics."""
+    eff_epochs = dp_epochs if spec.use_dp else epochs
+    eff_batch_size = dp_batch_size if spec.use_dp else batch_size
+    eff_lr = dp_lr if spec.use_dp else lr
+    eff_optimizer = "sgd" if spec.use_dp else "adam"
+    eff_cosine = spec.use_dp
+
     print(
         f"\n[Experiment] {spec.name} "
         f"(mode={spec.feature_mode}, dp={spec.use_dp}, "
-        f"target_eps={spec.target_epsilon})"
+        f"opt={eff_optimizer}, lr={eff_lr}, bs={eff_batch_size}, "
+        f"ep={eff_epochs}, target_eps={spec.target_epsilon})"
     )
 
     model_cfg = TwoTowerConfig(
@@ -120,10 +131,13 @@ def run_single_experiment(
     set_seed(seed)
     target_model = TwoTowerRecommender(model_cfg)
     target_train_cfg = TrainConfig(
-        epochs=epochs,
-        batch_size=batch_size,
-        lr=lr,
+        epochs=eff_epochs,
+        batch_size=eff_batch_size,
+        lr=eff_lr,
         weight_decay=weight_decay,
+        optimizer_name=eff_optimizer,
+        momentum=dp_momentum,
+        use_cosine_schedule=eff_cosine,
         use_dp=spec.use_dp,
         target_epsilon=spec.target_epsilon,
         target_delta=target_delta,
@@ -156,10 +170,13 @@ def run_single_experiment(
     set_seed(shadow_seed)
     shadow_model = TwoTowerRecommender(model_cfg)
     shadow_train_cfg = TrainConfig(
-        epochs=epochs,
-        batch_size=batch_size,
-        lr=lr,
+        epochs=eff_epochs,
+        batch_size=eff_batch_size,
+        lr=eff_lr,
         weight_decay=weight_decay,
+        optimizer_name=eff_optimizer,
+        momentum=dp_momentum,
+        use_cosine_schedule=eff_cosine,
         use_dp=spec.use_dp,
         target_epsilon=spec.target_epsilon,
         target_delta=target_delta,
@@ -205,12 +222,18 @@ def run_single_experiment(
         f"HR@10={ranking_metrics['HR@10']:.4f} | "
         f"MIA_AUC(loss)={loss_mia['roc_auc']:.4f} (Adv={loss_mia['advantage']:.4f}) | "
         f"MIA_AUC(shadow)={shadow_mia['roc_auc']:.4f} (Adv={shadow_mia['advantage']:.4f}) | "
+        f"loss={target_res.final_train_loss:.4f} | "
         f"eps={eps_str} | time={target_res.train_time_sec:.2f}s"
     )
 
     return {
         "feature_mode": spec.feature_mode,
         "use_dp": spec.use_dp,
+        "optimizer": eff_optimizer,
+        "epochs": eff_epochs,
+        "batch_size": eff_batch_size,
+        "lr": eff_lr,
+        "max_grad_norm": max_grad_norm if spec.use_dp else None,
         "target_epsilon": spec.target_epsilon,
         "num_parameters": int(
             sum(p.numel() for p in target_res.model.parameters())
@@ -246,8 +269,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--dp-epochs", type=int, default=10)
+    parser.add_argument("--dp-batch-size", type=int, default=4096)
+    parser.add_argument("--dp-lr", type=float, default=0.25)
+    parser.add_argument("--dp-momentum", type=float, default=0.9)
     parser.add_argument("--delta", type=float, default=1e-6)
-    parser.add_argument("--max-grad-norm", type=float, default=1.0)
+    parser.add_argument("--max-grad-norm", type=float, default=8.0)
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument(
         "--metrics-path", type=Path, default=Path("results/metrics.json")
@@ -291,6 +318,10 @@ def main() -> None:
             batch_size=args.batch_size,
             lr=args.lr,
             weight_decay=args.weight_decay,
+            dp_epochs=args.dp_epochs,
+            dp_batch_size=args.dp_batch_size,
+            dp_lr=args.dp_lr,
+            dp_momentum=args.dp_momentum,
             target_delta=args.delta,
             max_grad_norm=args.max_grad_norm,
             seed=args.seed,
@@ -305,6 +336,12 @@ def main() -> None:
             "batch_size": args.batch_size,
             "lr": args.lr,
             "weight_decay": args.weight_decay,
+            "dp_optimizer": "sgd",
+            "dp_epochs": args.dp_epochs,
+            "dp_batch_size": args.dp_batch_size,
+            "dp_lr": args.dp_lr,
+            "dp_momentum": args.dp_momentum,
+            "dp_cosine_schedule": True,
             "target_delta": args.delta,
             "max_grad_norm": args.max_grad_norm,
             "device": args.device,
