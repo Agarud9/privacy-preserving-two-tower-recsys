@@ -18,6 +18,7 @@ from typing import Any, Dict, Tuple
 
 import matplotlib
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 import numpy as np
 
 matplotlib.use("Agg")
@@ -90,6 +91,13 @@ VARIANT_STYLES: Dict[str, Dict[str, Any]] = {
 def _fmt_pl(value: float, decimals: int = 3) -> str:
     """Format a floating-point number with a Polish decimal comma."""
     return f"{value:.{decimals}f}".replace(".", ",")
+
+
+def _pl_tick_formatter(decimals: int = 2) -> mticker.FuncFormatter:
+    """Return a Matplotlib tick formatter using Polish decimal commas."""
+    return mticker.FuncFormatter(
+        lambda val, _pos: f"{val:.{decimals}f}".replace(".", ",")
+    )
 
 
 def _configure_academic_style() -> None:
@@ -256,11 +264,11 @@ def plot_tradeoff_ndcg_vs_mia(
     y_pad = max(0.022, (y_max - y_min) * 0.22)
 
     ax.set_xlim(x_min - x_pad * 0.75, x_max + x_pad * 0.9)
-    ax.set_ylim(max(0.0, y_min - y_pad * 1.15), y_max + y_pad * 1.05)
+    ax.set_ylim(max(0.0, y_min - y_pad * 1.45), y_max + y_pad * 1.05)
 
     ax.text(
         0.5 + 0.005,
-        ax.get_ylim()[1] - (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.36,
+        ax.get_ylim()[1] - (ax.get_ylim()[1] - ax.get_ylim()[0]) * 0.12,
         "Poziom losowy\n(AUC = 0,50)",
         fontsize=8.3,
         color=COLOR_SLATE,
@@ -269,13 +277,13 @@ def plot_tradeoff_ndcg_vs_mia(
     )
 
     # Clean, non-overlapping deterministic annotation offsets (dx, dy in pts)
-    preferred_offsets: Dict[str, Tuple[float, float]] = {
-        "baseline": (-8, -22),
-        "minimization": (10, -16),
-        "dp_eps_8": (16, -24),
-        "dp_eps_3": (24, -4),
-        "dp_eps_1": (10, -34),
-        "hybrid_min_dp3": (10, 18),
+    preferred_offsets: Dict[str, Tuple[float, float, str]] = {
+        "baseline": (-10, -24, "right"),
+        "minimization": (10, -18, "left"),
+        "dp_eps_8": (-6, 30, "center"),
+        "dp_eps_3": (48, 6, "left"),
+        "dp_eps_1": (28, -16, "left"),
+        "hybrid_min_dp3": (-22, -40, "left"),
     }
     fallback_offsets = _compute_smart_offsets(
         points=points,
@@ -284,8 +292,11 @@ def plot_tradeoff_ndcg_vs_mia(
     )
     for name, (px, py) in points.items():
         style = VARIANT_STYLES[name]
-        dx, dy = preferred_offsets.get(name, fallback_offsets[name])
-        ha = "left" if dx >= 0 else "right"
+        if name in preferred_offsets:
+            dx, dy, ha = preferred_offsets[name]
+        else:
+            dx, dy = fallback_offsets[name]
+            ha = "left" if dx >= 0 else "right"
         va = "bottom" if dy >= 0 else "top"
         ax.annotate(
             style["short_label"],
@@ -312,6 +323,10 @@ def plot_tradeoff_ndcg_vs_mia(
 
     ax.set_xlabel("Podatność na atak MIA – ROC-AUC (klasyfikator modeli cieni)")
     ax.set_ylabel("Jakość rekomendacji – NDCG@10")
+    ax.xaxis.set_major_locator(mticker.MultipleLocator(0.1))
+    ax.yaxis.set_major_locator(mticker.MultipleLocator(0.02))
+    ax.xaxis.set_major_formatter(_pl_tick_formatter(1))
+    ax.yaxis.set_major_formatter(_pl_tick_formatter(2))
     ax.set_title(
         "Kompromis prywatność–użyteczność: NDCG@10 względem MIA ROC-AUC",
         pad=12,
@@ -405,6 +420,8 @@ def plot_mia_roc_curves(
         ax.set_xlabel("Odsetek fałszywie pozytywnych (FPR)")
         ax.set_xlim(-0.02, 1.02)
         ax.set_ylim(-0.02, 1.02)
+        ax.xaxis.set_major_formatter(_pl_tick_formatter(1))
+        ax.yaxis.set_major_formatter(_pl_tick_formatter(1))
         ax.grid(True, zorder=0)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
